@@ -13,7 +13,7 @@ import { WsServerResponse } from '../shared/ws-server-response.js';
 import { sendServerResponse } from './web-socket-actions.js';
 import { saveMatch } from './match-archive.js';
 import { saveLiveMatch, SavedMatch } from './live-matches.js';
-import { isSupabaseEnabled } from './supabase.js';
+import { isFirestoreEnabled } from './firestore.js';
 import { WsRematchRequest } from '../shared/ws-rematch-request.js';
 import { MatchOptions } from '../shared/match-options.js';
 
@@ -242,7 +242,7 @@ export class Match {
   // thrown, so that problems with the archive do not affect live matches.
   archive() {
     const { archive, stateVersion } = this.definition;
-    if (!archive || !isSupabaseEnabled) {
+    if (!archive || !isFirestoreEnabled) {
       return;
     }
 
@@ -263,7 +263,7 @@ export class Match {
   // called after any change to the match (including players joining or being
   // renamed). As for archive(), the save is asynchronous and failures are logged.
   saveLive() {
-    if (!isSupabaseEnabled) {
+    if (!isFirestoreEnabled) {
       return;
     }
 

@@ -8,7 +8,7 @@ import { MatchOptions } from '../shared/match-options.js';
 import { createAlphanumericString } from '../shared/utils/random-string.js';
 import { sAssert } from '../shared/utils/assert.js';
 import { loadLiveMatch } from './live-matches.js';
-import { isSupabaseEnabled } from './supabase.js';
+import { isFirestoreEnabled } from './firestore.js';
 
 // Matches is intended as a fairly simple wrapper around a collection of matches.
 export class Matches {
@@ -26,7 +26,7 @@ export class Matches {
    * If there is no usable saved match, this resolves but the match remains unknown.
    * Rejects if the saved matches cannot be read. */
   async ensureLoaded(matchID: string): Promise<void> {
-    if (this.findMatch(matchID) || !isSupabaseEnabled) {
+    if (this.findMatch(matchID) || !isFirestoreEnabled) {
       return;
     }
 

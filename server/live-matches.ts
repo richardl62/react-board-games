@@ -2,11 +2,17 @@ import { ActiveMatchState } from '../shared/match-state.js';
 import { isMatchOptions, MatchOptions } from '../shared/match-options.js';
 import { isCtxData } from '../shared/game-control/ctx.js';
 import { sAssert } from '../shared/utils/assert.js';
-import { selectRows, upsertRow } from './supabase.js';
+import { readDocument, upsertDocuments } from './firestore.js';
 
-// Saves live matches to a private Supabase table (see docs/live-matches-schema.sql)
-// so that they can be restored after a server restart. Unlike the match archive,
-// this includes player credentials, so the table must never be publicly readable.
+// Saves live matches to a private Firestore collection, 'live_matches' (see
+// firestore.rules), so that they can be restored after a server restart. Unlike the
+// match archive, this includes player credentials, so the collection must never be
+// publicly readable.
+//
+// The data is saved as JSON text. This preserves the order of object keys, which
+// matters as a restored match must match the original exactly: clients compare
+// states as JSON text when checking optimistic updates. (Also, Firestore does not
+// support nested arrays.)
 
 export interface SavedPlayer {
   id: string;
@@ -36,21 +42,19 @@ export interface LiveMatchRecord {
 
 // Return the saved record of the given match, or null if there is none.
 export async function loadLiveMatch(id: string): Promise<LiveMatchRecord | null> {
-  const rows = await selectRows(
-    'live_matches',
-    `select=id,game,state_version,data&id=eq.${encodeURIComponent(id)}`,
-  );
-  if (rows.length === 0) {
+  const doc = await readDocument('live_matches', id);
+  if (!doc) {
     return null;
   }
-  sAssert(rows.length === 1, `Multiple saved records for match ${id}`);
 
-  const { game, state_version, data } = rows[0];
+  const { game, state_version, data: dataJson } = doc;
   sAssert(typeof game === 'string', `Saved match ${id} has invalid game`);
   sAssert(
     typeof state_version === 'number' && Number.isInteger(state_version),
     `Saved match ${id} has invalid state version`,
   );
+  sAssert(typeof dataJson === 'string', `Saved match ${id} has invalid data`);
+  const data: unknown = JSON.parse(dataJson);
   sAssert(isSavedMatch(data), `Saved match ${id} has invalid data`);
 
   return { id, game, stateVersion: state_version, data };
@@ -83,11 +87,16 @@ function isSavedMatch(obj: unknown): obj is SavedMatch {
 
 // Insert or update (keyed on id) a live match record.
 export async function saveLiveMatch(record: LiveMatchRecord, updatedAt: Date): Promise<void> {
-  await upsertRow('live_matches', {
-    id: record.id,
-    game: record.game,
-    state_version: record.stateVersion,
-    updated_at: updatedAt.toISOString(),
-    data: record.data,
-  });
+  await upsertDocuments([
+    {
+      collection: 'live_matches',
+      id: record.id,
+      data: {
+        game: record.game,
+        state_version: record.stateVersion,
+        updated_at: updatedAt,
+        data: JSON.stringify(record.data),
+      },
+    },
+  ]);
 }

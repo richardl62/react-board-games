@@ -1,4 +1,4 @@
-// Must be the first import so DICTIONARY_API_KEY, SUPABASE_URL etc. (from .env, in
+// Must be the first import so DICTIONARY_API_KEY, FIREBASE_SERVICE_ACCOUNT etc. (from .env, in
 // development) are set on process.env before the modules below read them.
 import 'dotenv/config';
 

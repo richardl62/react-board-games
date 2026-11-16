@@ -1,0 +1,19 @@
+rules_version = '2';
+
+// Security rules for the Firestore database. They apply to browsers (including the
+// static GitHub Pages build); the server uses a service account, which bypasses
+// them. Deploy with: npx firebase-tools deploy --only firestore
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The match archive (see server/match-archive.ts) is public but read-only.
+    match /matches/{id} {
+      allow read: if true;
+    }
+    match /match_states/{id} {
+      allow read: if true;
+    }
+
+    // Everything else, in particular 'live_matches' (see server/live-matches.ts),
+    // which includes player credentials, has no browser access.
+  }
+}

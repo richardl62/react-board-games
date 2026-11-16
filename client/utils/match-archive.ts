@@ -1,9 +1,27 @@
 import { isMatchState, MatchState } from '@shared/match-state';
 import { sAssert } from '@shared/utils/assert';
+import { initializeApp } from 'firebase/app';
+import {
+  and,
+  collection,
+  doc,
+  Firestore,
+  getCount,
+  getDoc,
+  getDocs,
+  getFirestore,
+  limit,
+  or,
+  orderBy,
+  query,
+  QueryCompositeFilterConstraint,
+  Timestamp,
+  where,
+} from 'firebase/firestore/lite';
 
-// Read access to the online match archive (a Supabase table - see
-// docs/archive-schema.sql). Matches are saved by the server; the client
-// only reads them, using the public (publishable) key.
+// Read access to the online match archive (Firestore - see server/match-archive.ts
+// and firestore.rules). Matches are saved by the server; the client only reads
+// them, which the security rules allow without signing in.
 
 // The number of matches returned by listArchivedMatches.
 const listLimit = 50;
@@ -34,19 +52,27 @@ export interface ArchiveGameVersion {
 export async function listArchivedMatches(
   currentVersions: ArchiveGameVersion[],
 ): Promise<ArchivedMatchSummary[]> {
-  const rows = await fetchRows(
-    'select=id,game,players,created_at,updated_at' +
-      `&or=${versionsFilter(currentVersions)}` +
-      `&order=updated_at.desc&limit=${listLimit}`,
+  const snapshot = await getDocs(
+    query(
+      collection(getDb(), 'matches'),
+      versionsFilter(currentVersions),
+      orderBy('updated_at', 'desc'),
+      limit(listLimit),
+    ),
   );
 
-  return rows.map((row) => {
-    const { id, game, players, created_at, updated_at } = row;
-    sAssert(typeof id === 'string', 'Archived match has invalid id');
+  return snapshot.docs.map((matchDoc) => {
+    const { game, players, created_at, updated_at } = matchDoc.data();
     sAssert(typeof game === 'string', 'Archived match has invalid game');
     sAssert(isPlayerNames(players), 'Archived match has invalid players');
 
-    return { id, game, players, createdAt: toDate(created_at), updatedAt: toDate(updated_at) };
+    return {
+      id: matchDoc.id,
+      game,
+      players,
+      createdAt: toDate(created_at),
+      updatedAt: toDate(updated_at),
+    };
   });
 }
 
@@ -56,91 +82,72 @@ export async function listArchivedMatches(
 export async function countOtherVersionMatches(
   currentVersions: ArchiveGameVersion[],
 ): Promise<number> {
-  return countRows(`not.or=${versionsFilter(currentVersions)}`);
+  // Firestore can't count the matches that don't satisfy a filter, so count all
+  // matches and subtract those that do.
+  const matches = collection(getDb(), 'matches');
+  const [all, current] = await Promise.all([
+    getCount(matches),
+    getCount(query(matches, versionsFilter(currentVersions))),
+  ]);
+  return all.data().count - current.data().count;
 }
 
 export async function fetchArchivedMatch(id: string): Promise<ArchivedMatch> {
-  const rows = await fetchRows(
-    `select=game,updated_at,archive_version,match_state&id=eq.${encodeURIComponent(id)}`,
-  );
-  if (rows.length === 0) {
+  const db = getDb();
+  const [summary, state] = await Promise.all([
+    getDoc(doc(db, 'matches', id)),
+    getDoc(doc(db, 'match_states', id)),
+  ]);
+  if (!summary.exists()) {
     throw new Error('Saved game not found');
   }
-  sAssert(rows.length === 1, 'Unexpected number of archived matches found');
+  sAssert(state.exists(), 'Archived match has no match state');
 
-  const { game, updated_at, archive_version, match_state } = rows[0];
+  const { game, updated_at, archive_version } = summary.data();
   sAssert(typeof game === 'string', 'Archived match has invalid game');
   sAssert(
     typeof archive_version === 'number' && Number.isInteger(archive_version),
     'Archived match has invalid archive version',
   );
-  sAssert(isMatchState(match_state), 'Archived match has invalid match state');
+
+  const { match_state } = state.data();
+  sAssert(typeof match_state === 'string', 'Archived match has invalid match state');
+  const matchState: unknown = JSON.parse(match_state);
+  sAssert(isMatchState(matchState), 'Archived match has invalid match state');
 
   return {
     game,
     updatedAt: toDate(updated_at),
     archiveVersion: archive_version,
-    matchState: match_state,
+    matchState,
   };
 }
 
-// Run a PostgREST query on the matches table.
-async function queryMatches(query: string, init: RequestInit = {}): Promise<Response> {
-  const url = import.meta.env.VITE_SUPABASE_URL;
-  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-  sAssert(
-    url && key,
-    'VITE_SUPABASE_URL and/or VITE_SUPABASE_PUBLISHABLE_KEY are not set (see .env.example)',
-  );
+let db: Firestore | null = null;
 
-  const response = await fetch(`${url}/rest/v1/matches?${query}`, {
-    ...init,
-    headers: { ...init.headers, apikey: key },
-  });
-  if (!response.ok) {
-    throw new Error(`Match archive request failed: ${response.status} ${await response.text()}`);
+function getDb(): Firestore {
+  if (!db) {
+    const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+    const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+    sAssert(
+      apiKey && projectId,
+      'VITE_FIREBASE_API_KEY and/or VITE_FIREBASE_PROJECT_ID are not set (see .env.example)',
+    );
+    db = getFirestore(initializeApp({ apiKey, projectId }));
   }
-  return response;
+  return db;
 }
 
-async function fetchRows(query: string): Promise<Record<string, unknown>[]> {
-  const response = await queryMatches(query);
-
-  const rows: unknown = await response.json();
-  sAssert(Array.isArray(rows), 'Match archive returned unexpected data');
-  return rows as Record<string, unknown>[];
-}
-
-// Return the number of rows matching the query (without fetching them).
-async function countRows(query: string): Promise<number> {
-  const response = await queryMatches(query, {
-    method: 'HEAD',
-    headers: { Prefer: 'count=exact' },
-  });
-
-  // The count is given in the Content-Range header, e.g. "0-4/5" or "*/0".
-  const count = Number(response.headers.get('Content-Range')?.split('/')[1]);
-  sAssert(Number.isInteger(count), 'Match archive returned no valid count');
-  return count;
-}
-
-// Return a PostgREST 'or' filter matching matches that were saved with the given
-// version of their game, e.g.
-// "(and(game.eq.scrabble,archive_version.eq.2),and(game.eq.scrabble-simple,archive_version.eq.2))"
-function versionsFilter(versions: ArchiveGameVersion[]): string {
+// Return a filter matching matches that were saved with the given version of
+// their game.
+function versionsFilter(versions: ArchiveGameVersion[]): QueryCompositeFilterConstraint {
   sAssert(versions.length > 0, 'No archived games');
 
-  const terms = versions.map(
-    ({ game, version }) => `and(game.eq.${checkedGameName(game)},archive_version.eq.${version})`,
+  return or(
+    ...versions.map(({ game, version }) =>
+      and(where('game', '==', game), where('archive_version', '==', version)),
+    ),
   );
-  return `(${terms.join(',')})`;
-}
-
-// Game names are used unquoted in PostgREST filters, so must not contain
-// characters that are special to PostgREST (e.g. commas or brackets).
-function checkedGameName(game: string): string {
-  sAssert(/^[\w-]+$/.test(game), `Unexpected characters in game name "${game}"`);
-  return game;
 }
 
 function isPlayerNames(obj: unknown): obj is (string | null)[] {
@@ -148,8 +155,6 @@ function isPlayerNames(obj: unknown): obj is (string | null)[] {
 }
 
 function toDate(obj: unknown): Date {
-  sAssert(typeof obj === 'string', 'Archived match has invalid timestamp');
-  const date = new Date(obj);
-  sAssert(!isNaN(date.getTime()), 'Archived match has invalid timestamp');
-  return date;
+  sAssert(obj instanceof Timestamp, 'Archived match has invalid timestamp');
+  return obj.toDate();
 }
