@@ -75,7 +75,7 @@ export const drag = outOfSequenceMove(function drag(
       if (fromID === CardSetID.Shared) {
         reorderFollowingDrag(state.shared.hand, from.index, to.index);
       } else {
-        const pid = cardSetIDToPlayerID(fromID as PlayerID);
+        const pid = cardSetIDToPlayerID(fromID);
         const pd = getPlayerData(pid);
         reorderFollowingDrag(pd.hand, from.index, to.index);
         setPlayerData(pid, pd);
@@ -91,20 +91,18 @@ export const drag = outOfSequenceMove(function drag(
   } else {
     // SettingBox: move between card sets
     const getHand = (id: CardSetID): Card[] =>
-      id === CardSetID.Shared
-        ? state.shared.hand
-        : getPlayerData(cardSetIDToPlayerID(id as PlayerID)).hand;
+      id === CardSetID.Shared ? state.shared.hand : getPlayerData(cardSetIDToPlayerID(id)).hand;
 
     const fromHand = getHand(fromID);
     const toHand = getHand(toID);
     moveBetweenCardSets(fromHand, from.index, toHand, to.index);
 
     if (fromID !== CardSetID.Shared) {
-      const pid = cardSetIDToPlayerID(fromID as PlayerID);
+      const pid = cardSetIDToPlayerID(fromID);
       setPlayerData(pid, getPlayerData(pid));
     }
     if (toID !== CardSetID.Shared) {
-      const pid = cardSetIDToPlayerID(toID as PlayerID);
+      const pid = cardSetIDToPlayerID(toID);
       setPlayerData(pid, getPlayerData(pid));
     }
   }
